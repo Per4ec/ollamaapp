@@ -1,0 +1,9 @@
+
+# Build artifacts
+.cxx/
+.gradle/
+build/
+app/build/
+*.apk
+Download/
+zephyr-push.tgz
