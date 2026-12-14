@@ -17,7 +17,14 @@ class AppContainer(context: Context) {
     val engine = LlamaEngine()
     val tools = ToolDispatcher(appContext, prefs)
     val advisor = HardwareAdvisor(engine)
-    val hardware: HardwareProfile = HardwareProfiler.read(appContext)
+
+    /** Профиль железа: чтение не должно ронять приложение (fallback-профиль при сбое). */
+    val hardware: HardwareProfile = runCatching {
+        HardwareProfiler.read(appContext)
+    }.getOrElse { t ->
+        io.zephyr.local.log.AppLog.log("AppContainer", "HardwareProfiler.read сорвался", t)
+        HardwareProfiler.fallback(appContext, reason = "AppContainer")
+    }
 
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 

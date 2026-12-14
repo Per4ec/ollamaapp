@@ -64,6 +64,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -126,6 +127,9 @@ import io.zephyr.local.ui.theme.PanelHigh
 import io.zephyr.local.ui.theme.TextPrimary
 import io.zephyr.local.ui.theme.TextSecondary
 import io.zephyr.local.ui.theme.TextTertiary
+import io.zephyr.local.log.AppLog
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -151,6 +155,32 @@ fun ChatScreen(
     val listState = rememberLazyListState()
     val keyboard = LocalSoftwareKeyboardController.current
     val activeDownload = appState.downloads.values.firstOrNull { it.isActive }
+
+    // ── 4.1–4.2: позиция скролла чата сохраняется при выходе и восстанавливается ──
+    val chatPrefs = container.prefs
+    var scrollRestored by remember(ui.session.id) { mutableStateOf(false) }
+
+    LaunchedEffect(listState, ui.session.id) {
+        val saved = chatPrefs.chatScrollPos
+        if (chatPrefs.chatScrollId == ui.session.id && saved > 0) {
+            runCatching { listState.scrollToItem(saved) }
+                .onSuccess { AppLog.log("ChatScreen", "скролл чата восстановлен: #$saved") }
+                .onFailure { AppLog.log("ChatScreen", "восстановление скролла не удалось", it) }
+        }
+        scrollRestored = true
+    }
+
+    LaunchedEffect(listState, ui.session.id) {
+        snapshotFlow { listState.firstVisibleItemIndex }
+            .distinctUntilChanged()
+            .collect { index ->
+                if (scrollRestored) {
+                    delay(400) // не пишем на каждое дрожание скролла
+                    chatPrefs.chatScrollId = ui.session.id
+                    chatPrefs.chatScrollPos = index
+                }
+            }
+    }
 
     val picker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments()

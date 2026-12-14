@@ -75,6 +75,39 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("tools_enabled", true)
         set(value) = sp.edit().putBoolean("tools_enabled", value).apply()
 
+    /** Показано ли объяснение/запрос разрешения на фоновую работу (первый запуск). */
+    var backgroundAsked: Boolean
+        get() = sp.getBoolean("background_asked", false)
+        set(value) = sp.edit().putBoolean("background_asked", value).apply()
+
+    /** Последний открытый экран (ONBOARD/ANALYZE/PICK/CHAT) — восстановление при входе. */
+    var lastScreen: String?
+        get() = sp.getString("last_screen", null)
+        set(value) = sp.edit().putString("last_screen", value).apply()
+
+    /** id чата, для которого сохранена позиция скролла. */
+    var chatScrollId: String?
+        get() = sp.getString("chat_scroll_id", null)
+        set(value) = sp.edit().putString("chat_scroll_id", value).apply()
+
+    /** Позиция скролла (firstVisibleItemIndex) последнего открытого чата. */
+    var chatScrollPos: Int
+        get() = sp.getInt("chat_scroll_pos", 0)
+        set(value) = sp.edit().putInt("chat_scroll_pos", value).apply()
+
+    /** Загрузки, шедшие в момент выхода, — продолжаем их при следующем запуске. */
+    var activeDownloads: String?
+        get() = sp.getString("active_downloads", null)
+        set(value) = sp.edit().putString("active_downloads", value).apply()
+
+    fun activeDownloadIds(): Set<String> =
+        activeDownloads?.split(',')?.mapNotNull { it.trim().takeIf { s -> s.isNotEmpty() } }?.toSet()
+            ?: emptySet()
+
+    fun setActiveDownloadIds(ids: Set<String>) {
+        activeDownloads = ids.joinToString(",").takeIf { it.isNotEmpty() }
+    }
+
     companion object {
         val DEFAULT_SYSTEM_PROMPT = """
             Ты — Zephyr, локальный ИИ-ассистент, который работает прямо на телефоне пользователя.

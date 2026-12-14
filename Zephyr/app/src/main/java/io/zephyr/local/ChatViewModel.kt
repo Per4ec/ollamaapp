@@ -14,6 +14,7 @@ import io.zephyr.local.data.formatTokensPerSec
 import io.zephyr.local.engine.ReasoningParser
 import io.zephyr.local.engine.ToolCallParser
 import io.zephyr.local.data.ToolEvent
+import io.zephyr.local.log.AppLog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -64,15 +65,25 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private var stopRequested = false
 
     init {
-        val session = prefs.lastChatId?.let { store.load(it) }
-            ?: store.sessions.value.firstOrNull()
-            ?: ChatSession(systemPrompt = prefs.systemPrompt)
+        AppLog.lifecycle("ChatViewModel", "init")
+        val session = runCatching {
+            prefs.lastChatId?.let { store.load(it) }
+                ?: store.sessions.value.firstOrNull()
+                ?: ChatSession(systemPrompt = prefs.systemPrompt)
+        }.getOrElse { t ->
+            AppLog.log("ChatViewModel", "восстановление чата сорвалось — новый чат", t)
+            ChatSession(systemPrompt = prefs.systemPrompt)
+        }
         _ui.value = ChatUiState(
             session = session,
             engineReady = engine.isLoaded,
             contextMax = engine.contextSize
         )
-        viewModelScope.launch { ensureEngine() }
+        AppLog.log("ChatViewModel", "чат восстановлен: ${session.id}, сообщений ${session.messages.size}")
+        viewModelScope.launch {
+            runCatching { ensureEngine() }
+                .onFailure { AppLog.log("ChatViewModel", "ensureEngine сорвался", it) }
+        }
     }
 
     fun refreshEngine() {
@@ -529,6 +540,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     override fun onCleared() {
         super.onCleared()
+        AppLog.lifecycle("ChatViewModel", "onCleared")
         engine.stop()
         genJob?.cancel()
     }

@@ -11,13 +11,16 @@ import io.zephyr.local.data.ModelSpec
 import io.zephyr.local.data.HardwareProfiler
 import io.zephyr.local.data.PerformanceModel
 import io.zephyr.local.engine.AdvisorResult
+import io.zephyr.local.log.AppLog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -66,21 +69,70 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private var queueJob: Job? = null
 
     init {
+        AppLog.lifecycle("AppViewModel", "init")
         viewModelScope.launch {
-            downloader.states.collect { map ->
-                val wasStarterInstalled = _ui.value.starterInstalled
-                val installed = downloader.installedIds()
-                _ui.update { it.copy(downloads = map, installed = installed) }
-                if (!wasStarterInstalled && installed.contains(ModelCatalog.starter.id) &&
-                    _ui.value.screen == MainScreen.ONBOARD
-                ) {
-                    beginAnalysis()
+            runCatching {
+                downloader.states.collect { map ->
+                    val wasStarterInstalled = _ui.value.starterInstalled
+                    val installed = downloader.installedIds()
+                    _ui.update { it.copy(downloads = map, installed = installed) }
+                    persistActiveDownloads(map)
+                    if (!wasStarterInstalled && installed.contains(ModelCatalog.starter.id) &&
+                        _ui.value.screen == MainScreen.ONBOARD
+                    ) {
+                        beginAnalysis()
+                    }
                 }
-            }
+            }.onFailure { AppLog.log("AppViewModel", "collector downloads сорвался", it) }
+        }
+        // Сохранение экрана для восстановления состояния при выходе/входе (4.1–4.2).
+        viewModelScope.launch {
+            runCatching {
+                _ui.map { it.screen }.distinctUntilChanged().collect { screen ->
+                    prefs.lastScreen = screen.name
+                    AppLog.log("State", "screen -> ${screen.name}")
+                }
+            }.onFailure { AppLog.log("AppViewModel", "collector screen сорвался", it) }
+        }
+        // Докачка загрузок, которые шли в момент выхода из приложения (4.3).
+        viewModelScope.launch {
+            delay(400)
+            runCatching { resumeInterruptedDownloads() }
+                .onFailure { AppLog.log("AppViewModel", "resume загрузок сорвался", it) }
         }
         viewModelScope.launch {
             delay(280)
-            bootstrap()
+            runCatching { bootstrap() }
+                .onFailure { AppLog.log("AppViewModel", "bootstrap сорвался", it) }
+        }
+    }
+
+    /** Продолжает загрузки, активные в момент прошлого выхода (Range-resume с .part). */
+    private fun resumeInterruptedDownloads() {
+        val pending = prefs.activeDownloadIds()
+        if (pending.isEmpty()) return
+        val resumed = pending.filter { id ->
+            val spec = ModelCatalog.find(id) ?: return@filter false
+            !downloader.isInstalled(spec)
+        }
+        if (resumed.isEmpty()) {
+            prefs.setActiveDownloadIds(emptySet())
+            return
+        }
+        AppLog.log("State", "продолжаю прерванные загрузки: $resumed")
+        resumed.forEach { id -> ModelCatalog.find(id)?.let { downloader.start(it) } }
+    }
+
+    private fun persistActiveDownloads(map: Map<String, DownloadProgress>) {
+        val active = map.filterValues { it.isActive }.keys
+        if (active.isNotEmpty() || map.isNotEmpty()) {
+            val terminal = map.filterValues {
+                it.status == DownloadStatus.COMPLETED ||
+                    it.status == DownloadStatus.FAILED ||
+                    it.status == DownloadStatus.CANCELLED
+            }.keys
+            val stillPending = (prefs.activeDownloadIds() + active) - terminal
+            prefs.setActiveDownloadIds(stillPending)
         }
     }
 
@@ -88,6 +140,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val starter = ModelCatalog.starter
         val savedAdvisor = AdvisorResult.fromJson(prefs.advisorJson)
         val selectedSpec = ModelCatalog.find(prefs.selectedModelId)
+        val restored = prefs.lastScreen
+        AppLog.log(
+            "Bootstrap",
+            "onboarding=${prefs.onboardingDone} advisorReady=${prefs.advisorReady} " +
+                "starterInstalled=${downloader.isInstalled(starter)} lastScreen=$restored"
+        )
 
         _ui.update {
             it.copy(
@@ -99,14 +157,32 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
         when {
             !prefs.onboardingDone || !downloader.isInstalled(starter) || _ui.value.installed.isEmpty() -> {
+                AppLog.log("Bootstrap", " -> ONBOARD (первый запуск/нет стартовой модели)")
                 _ui.update { it.copy(screen = MainScreen.ONBOARD) }
                 startStarterDownload()
             }
-            savedAdvisor == null || !prefs.advisorReady -> beginAnalysis()
-            selectedSpec != null && downloader.isInstalled(selectedSpec) -> {
-                _ui.update { it.copy(screen = MainScreen.CHAT, selectedId = selectedSpec.id) }
+            savedAdvisor == null || !prefs.advisorReady -> {
+                AppLog.log("Bootstrap", " -> ANALYZE (подбор ещё не выполнялся)")
+                beginAnalysis()
             }
-            else -> _ui.update { it.copy(screen = MainScreen.PICK) }
+            else -> {
+                // Восстановление последнего экрана (4.1–4.2): CHAT только если модель на месте.
+                val selectedOk = selectedSpec != null && downloader.isInstalled(selectedSpec)
+                val target = when {
+                    restored == MainScreen.CHAT.name && selectedOk -> MainScreen.CHAT
+                    restored == MainScreen.CHAT.name -> MainScreen.PICK
+                    restored == MainScreen.PICK.name -> MainScreen.PICK
+                    selectedOk -> MainScreen.CHAT
+                    else -> MainScreen.PICK
+                }
+                AppLog.log("Bootstrap", " -> $target (восстановлено из '$restored')")
+                _ui.update {
+                    it.copy(
+                        screen = target,
+                        selectedId = selectedSpec?.id ?: prefs.selectedModelId
+                    )
+                }
+            }
         }
         _ui.update { it.copy(bootstrapDone = true) }
     }
@@ -137,54 +213,117 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 analysisStage = "Готовлю локальную модель"
             )
         }
+        AppLog.step("A", "поиск моделей начат")
         analysisJob = viewModelScope.launch {
-            val loaded = withContext(Dispatchers.IO) {
-                runCatching { container.loadModel(starter, contextOverride = 8192) }.getOrDefault(false)
-            }
-            if (!loaded) {
-                _ui.update { it.copy(analysisStage = "Движок недоступен — считаю по профилю устройства") }
-                delay(900)
-            }
-            val hw = container.hardware
-            val result = runCatching {
-                container.advisor.analyze(hw) { progress, stage ->
-                    _ui.update {
-                        it.copy(
-                            analysisProgress = progress.coerceIn(0.03f, 0.985f),
-                            analysisStage = stage
-                        )
-                    }
+            // Весь этап «поиска моделей под телефон» защищён: исключение на любом
+            // шаге не роняет приложение, а уводит в fallback и на экран выбора.
+            var hw: HardwareProfile = container.hardware
+            try {
+                // ── Шаги A–C: чтение SoC, ОЗУ и ядер — в фоне (Dispatchers.IO) ──
+                hw = withContext(Dispatchers.IO) {
+                    HardwareProfiler.read(container.appContext)
                 }
-            }.getOrElse {
-                val (speed, brain, coding) = PerformanceModel.heuristicSelection(hw)
-                AdvisorResult(
-                    speed = speed,
-                    brain = brain,
-                    coding = coding,
-                    note = "Подобрано по профилю ${hw.socLabel}",
-                    neural = false,
-                    threads = HardwareProfiler.recommendedThreads(hw),
-                    batch = 256,
-                    context = 8192
-                )
-            }
-            prefs.advisorJson = result.toJson()
-            prefs.advisorReady = true
-            prefs.tuningThreads = result.threads
-            prefs.tuningBatch = result.batch
-            prefs.tuningContext = result.context
-            prefs.onboardingDone = true
-            if (prefs.selectedModelId == null) prefs.selectedModelId = starter.id
 
-            _ui.update {
-                it.copy(
-                    screen = MainScreen.PICK,
-                    advisor = result,
-                    analysisProgress = 1f,
-                    analysisStage = "Готово",
-                    selectedId = prefs.selectedModelId,
-                    installed = downloader.installedIds()
+                // ── Шаг D: построение списка моделей (ModelCatalog) ──
+                val fits = withContext(Dispatchers.Default) {
+                    PerformanceModel.fitsAll(hw, onlyMine = false)
+                }
+                AppLog.step("D", "Подобрано моделей: ${fits.size}")
+            } catch (t: Throwable) {
+                AppLog.step("D", "сбой подготовки списка — продолжаю с эвристикой", t)
+                hw = runCatching { container.hardware }
+                    .getOrDefault(HardwareProfiler.fallback(container.appContext, reason = "analysis"))
+            }
+
+            try {
+                val loaded = withContext(Dispatchers.IO) {
+                    runCatching { container.loadModel(starter, contextOverride = 8192) }
+                        .getOrDefault(false)
+                }
+                if (!loaded) {
+                    AppLog.step("A", "движок недоступен — считаю по профилю устройства")
+                    _ui.update { it.copy(analysisStage = "Движок недоступен — считаю по профилю устройства") }
+                    delay(900)
+                }
+                val result = runCatching {
+                    container.advisor.analyze(hw) { progress, stage ->
+                        _ui.update {
+                            it.copy(
+                                analysisProgress = progress.coerceIn(0.03f, 0.985f),
+                                analysisStage = stage
+                            )
+                        }
+                    }
+                }.getOrElse { t ->
+                    AppLog.step("D", "анализ недоступен — эвристика по профилю ${hw.socLabel}", t)
+                    val (speed, brain, coding) = PerformanceModel.heuristicSelection(hw)
+                    AdvisorResult(
+                        speed = speed,
+                        brain = brain,
+                        coding = coding,
+                        note = "Подобрано по профилю ${hw.socLabel}",
+                        neural = false,
+                        threads = HardwareProfiler.recommendedThreads(hw),
+                        batch = 256,
+                        context = 8192
+                    )
+                }
+                prefs.advisorJson = result.toJson()
+                prefs.advisorReady = true
+                prefs.tuningThreads = result.threads
+                prefs.tuningBatch = result.batch
+                prefs.tuningContext = result.context
+                prefs.onboardingDone = true
+                if (prefs.selectedModelId == null) prefs.selectedModelId = starter.id
+
+                AppLog.step(
+                    "D",
+                    "подбор готов: speed=${result.speed.size} brain=${result.brain.size} " +
+                        "coding=${result.coding.size} neural=${result.neural}"
                 )
+                AppLog.step("E", "Переход на ModelSelectionScreen")
+                _ui.update {
+                    it.copy(
+                        screen = MainScreen.PICK,
+                        advisor = result,
+                        analysisProgress = 1f,
+                        analysisStage = "Готово",
+                        selectedId = prefs.selectedModelId,
+                        installed = downloader.installedIds()
+                    )
+                }
+            } catch (t: Throwable) {
+                // Абсолютный fallback: никогда не зависаем на ANALYZE и не падаем.
+                AppLog.step("E", "краш на этапе поиска моделей — уводим в эвристику", t)
+                val result = runCatching {
+                    val (speed, brain, coding) = PerformanceModel.heuristicSelection(hw)
+                    AdvisorResult(
+                        speed = speed,
+                        brain = brain,
+                        coding = coding,
+                        note = "Подобрано по профилю ${hw.socLabel}",
+                        neural = false,
+                        threads = HardwareProfiler.recommendedThreads(hw),
+                        batch = 256,
+                        context = 8192
+                    )
+                }.getOrNull()
+                runCatching {
+                    prefs.advisorReady = true
+                    prefs.onboardingDone = true
+                    result?.let { prefs.advisorJson = it.toJson() }
+                }
+                AppLog.step("E", "Переход на ModelSelectionScreen (после сбоя)")
+                _ui.update {
+                    it.copy(
+                        screen = MainScreen.PICK,
+                        advisor = result,
+                        analysisProgress = 1f,
+                        analysisStage = "Готово",
+                        selectedId = prefs.selectedModelId,
+                        installed = runCatching { downloader.installedIds() }.getOrDefault(emptySet())
+                    )
+                }
             }
         }
     }
@@ -207,7 +346,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             )
         }
         viewModelScope.launch {
-            val ok = withContext(Dispatchers.IO) { container.loadModel(spec) }
+            val ok = runCatching { withContext(Dispatchers.IO) { container.loadModel(spec) } }
+                .onFailure { AppLog.log("AppViewModel", "loadModel(${spec.id}) сорвался", it) }
+                .getOrDefault(false)
             _ui.update {
                 it.copy(
                     engineLoading = false,
@@ -307,6 +448,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     override fun onCleared() {
         super.onCleared()
+        AppLog.lifecycle("AppViewModel", "onCleared")
         analysisJob?.cancel()
         queueJob?.cancel()
     }

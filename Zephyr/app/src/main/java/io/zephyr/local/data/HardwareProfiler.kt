@@ -3,6 +3,7 @@ package io.zephyr.local.data
 import android.app.ActivityManager
 import android.content.Context
 import android.os.Build
+import io.zephyr.local.log.AppLog
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -45,24 +46,130 @@ data class HardwareProfile(
 
 object HardwareProfiler {
 
+    /**
+     * Чтение профиля железа по шагам (A–C) с логированием каждого шага.
+     * Никогда не бросает исключений: каждый шаг имеет свой try/catch и fallback,
+     * а полный сбой даёт эвристический профиль (SoC неизвестен → подбор по ОЗУ).
+     */
     fun read(context: Context): HardwareProfile {
-        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
-        val mi = ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }
-        val soc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Build.SOC_MODEL else ""
-        val socMaker = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Build.SOC_MANUFACTURER else ""
-        val gl = runCatching { am.deviceConfigurationInfo.glEsVersion }.getOrDefault("")
+        // ── Шаг A: чтение SoC (Build.SOC_MODEL, HARDWARE, BOARD) ──
+        val soc: String
+        val socMaker: String
+        val hardwareName: String
+        val board: String
+        try {
+            soc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                runCatching { Build.SOC_MODEL }.getOrNull() ?: ""
+            } else ""
+            socMaker = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                runCatching { Build.SOC_MANUFACTURER }.getOrNull() ?: ""
+            } else ""
+            hardwareName = runCatching { Build.HARDWARE }.getOrNull() ?: ""
+            board = runCatching { Build.BOARD }.getOrNull() ?: ""
+            val label = listOf(soc, hardwareName, board)
+                .firstOrNull { !it.isNullOrBlank() && !it.equals("unknown", true) }
+                ?: "неизвестен"
+            AppLog.step("A", "SoC прочитан: $label")
+        } catch (t: Throwable) {
+            AppLog.step("A", "ошибка чтения SoC — эвристика по ОЗУ", t)
+            return fallback(context, reason = "SoC")
+        }
+
+        // ── Шаг B: чтение ОЗУ (ActivityManager.MemoryInfo) ──
+        var totalMem = 0L
+        var availMem = 0L
+        var gl = ""
+        try {
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+            val mi = ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }
+            totalMem = mi.totalMem
+            availMem = mi.availMem
+            gl = runCatching { am.deviceConfigurationInfo?.glEsVersion ?: "" }.getOrDefault("")
+            AppLog.step(
+                "B",
+                "ОЗУ: ${totalMem / 1_073_741_824.0} ГБ, доступно ${availMem / 1_073_741_824.0} ГБ"
+            )
+        } catch (t: Throwable) {
+            AppLog.step("B", "ошибка чтения ОЗУ — продолжаю с нулевым значением", t)
+        }
+
+        // ── Шаг C: чтение /proc/cpuinfo (число ядер) ──
+        val cores = try {
+            val fromProc = readCpuCores()
+            val value = if (fromProc > 0) fromProc
+            else Runtime.getRuntime().availableProcessors()
+            AppLog.step("C", "Ядер: $value" + if (fromProc > 0) " (/proc/cpuinfo)" else " (Runtime)")
+            value.coerceAtLeast(1)
+        } catch (t: Throwable) {
+            val fallbackCores = runCatching {
+                Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
+            }.getOrDefault(4)
+            AppLog.step("C", "ошибка чтения /proc/cpuinfo — ядер: $fallbackCores", t)
+            fallbackCores
+        }
+
+        return try {
+            HardwareProfile(
+                manufacturer = runCatching { Build.MANUFACTURER.replaceFirstChar { it.uppercase() } }
+                    .getOrDefault("Unknown"),
+                model = runCatching { Build.MODEL }.getOrDefault("Unknown"),
+                soc = soc,
+                socManufacturer = socMaker,
+                hardware = hardwareName,
+                board = board,
+                totalRamBytes = totalMem,
+                availRamBytes = availMem,
+                cores = cores,
+                abi = runCatching { Build.SUPPORTED_ABIS.firstOrNull() }
+                    .getOrNull() ?: "arm64-v8a",
+                sdkInt = Build.VERSION.SDK_INT,
+                gpu = if (gl.isBlank()) "GPU" else "OpenGL ES $gl"
+            )
+        } catch (t: Throwable) {
+            AppLog.step("D", "сборка профиля железа сорвалась — эвристика", t)
+            fallback(context, reason = "profile")
+        }
+    }
+
+    /** Число процессоров из /proc/cpuinfo (0, если прочитать не удалось). */
+    private fun readCpuCores(): Int {
+        val file = java.io.File("/proc/cpuinfo")
+        if (!file.exists()) return 0
+        var count = 0
+        file.forEachLine { line ->
+            if (line.startsWith("processor")) count++
+        }
+        return count
+    }
+
+    /** Никогда не падающий профиль: SoC неизвестен, ядра и ОЗУ — по возможности. */
+    fun fallback(context: Context?, reason: String): HardwareProfile {
+        AppLog.step("F", "fallback-профиль (причина: $reason) — подбор пойдёт по ОЗУ")
+        val cores = runCatching { Runtime.getRuntime().availableProcessors() }.getOrDefault(4)
+        var total = 4L * 1_073_741_824L
+        var avail = total
+        var gl = ""
+        if (context != null) {
+            runCatching {
+                val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+                val mi = ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }
+                total = mi.totalMem
+                avail = mi.availMem
+                gl = am.deviceConfigurationInfo?.glEsVersion ?: ""
+            }
+        }
         return HardwareProfile(
-            manufacturer = Build.MANUFACTURER.replaceFirstChar { it.uppercase() },
-            model = Build.MODEL,
-            soc = soc ?: "",
-            socManufacturer = socMaker ?: "",
-            hardware = Build.HARDWARE ?: "",
-            board = Build.BOARD ?: "",
-            totalRamBytes = mi.totalMem,
-            availRamBytes = mi.availMem,
-            cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1),
-            abi = Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a",
-            sdkInt = Build.VERSION.SDK_INT,
+            manufacturer = runCatching { Build.MANUFACTURER }.getOrDefault("Unknown"),
+            model = runCatching { Build.MODEL }.getOrDefault("Unknown"),
+            soc = "",
+            socManufacturer = "",
+            hardware = "",
+            board = "",
+            totalRamBytes = total,
+            availRamBytes = avail,
+            cores = cores.coerceAtLeast(1),
+            abi = runCatching { Build.SUPPORTED_ABIS.firstOrNull() }.getOrNull() ?: "arm64-v8a",
+            sdkInt = runCatching { Build.VERSION.SDK_INT }.getOrDefault(29),
             gpu = if (gl.isBlank()) "GPU" else "OpenGL ES $gl"
         )
     }

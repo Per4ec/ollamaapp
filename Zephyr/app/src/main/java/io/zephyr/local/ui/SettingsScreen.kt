@@ -550,6 +550,41 @@ fun SettingsScreen(
                 InfoRow("GPU", hardware?.gpu ?: "—")
                 InfoRow("Движок", if (LlamaEngine.nativeAvailable) "llama.cpp · arm64" else "недоступен")
                 InfoRow("Моделей скачано", "${state.installed.size}")
+                InfoRow("Логи", io.zephyr.local.log.AppLog.dir(context).absolutePath)
+                Spacer(Modifier.height(10.dp))
+                // 1.5 — кнопка открытия папки с логами в файловом менеджере.
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color.White.copy(alpha = 0.035f))
+                        .clickable {
+                            val message = io.zephyr.local.log.AppLog.openLogsFolder(context)
+                            if (message != null) {
+                                android.widget.Toast
+                                    .makeText(context, message, android.widget.Toast.LENGTH_LONG)
+                                    .show()
+                            }
+                        }
+                        .padding(horizontal = 12.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "Открыть папку с логами",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = TextPrimary
+                        )
+                        Text(
+                            io.zephyr.local.log.AppLog.dir(context).absolutePath,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextTertiary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Text("Открыть", style = MaterialTheme.typography.labelMedium, color = Accent)
+                }
                 Spacer(Modifier.height(10.dp))
                 SmallAction("Пересобрать подбор моделей", filled = false, onClick = onReanalyze)
             }

@@ -65,6 +65,9 @@ data class AdvisorResult(
                 fun ids(key: String) = (root[key] as? JsonArray)
                     ?.mapNotNull { it.jsonPrimitive.contentOrNull }
                     ?.mapNotNull { ModelCatalog.find(it) }
+                    // Дедупликация: дубли id в секции роняли LazyColumn
+                    // ("Key was already used") на экране выбора моделей.
+                    ?.distinctBy { it.id }
                     ?: emptyList()
                 val speed = ids("speed")
                 val brain = ids("brain")

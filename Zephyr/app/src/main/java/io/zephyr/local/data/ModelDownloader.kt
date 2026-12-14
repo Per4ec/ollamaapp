@@ -1,6 +1,7 @@
 package io.zephyr.local.data
 
 import android.content.Context
+import io.zephyr.local.log.AppLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -83,6 +84,9 @@ class ModelDownloader(context: Context) {
             return
         }
         if (jobs[spec.id]?.isActive == true) return
+        // Прогресс-уведомление в фоне: foreground service типа dataSync.
+        io.zephyr.local.service.DownloadService.ensureStarted(app)
+        AppLog.log("Download", "старт загрузки ${spec.id} (${formatBytes(spec.sizeBytes)})")
         jobs[spec.id] = scope.launch { runDownload(spec) }
     }
 

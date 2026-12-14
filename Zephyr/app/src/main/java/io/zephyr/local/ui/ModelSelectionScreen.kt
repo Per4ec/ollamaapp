@@ -98,27 +98,45 @@ fun ModelSelectionScreen(
     onSkip: () -> Unit
 ) {
     val result = remember(advisor, hardware) {
-        advisor ?: run {
-            val (speed, brain, coding) = PerformanceModel.heuristicSelection(hardware)
+        // Защита от битых/пустых данных подбора: экран не должен падать.
+        runCatching {
+            advisor ?: run {
+                val (speed, brain, coding) = PerformanceModel.heuristicSelection(hardware)
+                AdvisorResult(
+                    speed = speed,
+                    brain = brain,
+                    coding = coding,
+                    note = "Подобрано по профилю ${hardware.socLabel}",
+                    neural = false,
+                    threads = HardwareProfiler.recommendedThreads(hardware),
+                    batch = 256,
+                    context = 8192
+                )
+            }
+        }.getOrElse { t ->
+            io.zephyr.local.log.AppLog.log("ModelSelection", "сборка секций сорвалась", t)
             AdvisorResult(
-                speed = speed,
-                brain = brain,
-                coding = coding,
-                note = "Подобрано по профилю ${hardware.socLabel}",
+                speed = emptyList(),
+                brain = emptyList(),
+                coding = emptyList(),
+                note = "Подбор недоступен — открой магазин моделей",
                 neural = false,
-                threads = HardwareProfiler.recommendedThreads(hardware),
+                threads = 4,
                 batch = 256,
                 context = 8192
             )
         }
     }
 
-    val fits = remember(hardware) { ModelCatalogFits(hardware) }
+    val fits = remember(hardware) {
+        runCatching { ModelCatalogFits(hardware) }.getOrDefault(emptyList())
+    }
 
+    // distinctBy защищает LazyColumn от дублей ключей в секциях.
     val sections = listOf(
-        ModelSection("speed", "Скорость", "Лёгкие · мгновенный отклик · инструменты", Accent, result.speed),
-        ModelSection("brain", "Мозг", "Умные 7–8B · длинный контекст", Azure, result.brain),
-        ModelSection("coding", "Кодинг", "Сильны в коде · 7–8B", Violet, result.coding)
+        ModelSection("speed", "Скорость", "Лёгкие · мгновенный отклик · инструменты", Accent, result.speed.distinctBy { it.id }),
+        ModelSection("brain", "Мозг", "Умные 7–8B · длинный контекст", Azure, result.brain.distinctBy { it.id }),
+        ModelSection("coding", "Кодинг", "Сильны в коде · 7–8B", Violet, result.coding.distinctBy { it.id })
     )
 
     LazyColumn(

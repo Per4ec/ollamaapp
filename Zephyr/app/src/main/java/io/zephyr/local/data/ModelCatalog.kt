@@ -44,7 +44,12 @@ object ModelCatalog {
     /** The model that is offered on the very first launch: smallest useful Qwen with browser + tools. */
     val starter: ModelSpec get() = byId("qwen25-1.5b")
 
-    val all: List<ModelSpec> = listOf(
+    /**
+     * Каталог строится лениво при первом обращении (не в память при старте),
+     * индекс по id — тоже ленивый.
+     */
+    val all: List<ModelSpec> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        listOf(
         ModelSpec(
             id = "qwen25-0.5b",
             name = "Qwen2.5 0.5B",
@@ -596,9 +601,12 @@ object ModelCatalog {
             sha256 = "71acf09271bd521ee11811d9c463781fdad49b202e6a72b22c816a0d0c6c1a6b",
             blurb = "Заточен на автодополнение и рефакторинг кода."
         )
-    )
+        )
+    }
 
-    private val index: Map<String, ModelSpec> = all.associateBy { it.id }
+    private val index: Map<String, ModelSpec> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        all.associateBy { it.id }
+    }
 
     fun byId(id: String?): ModelSpec = index[id] ?: starter
 
