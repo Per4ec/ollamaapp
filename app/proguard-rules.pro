@@ -1,0 +1,3 @@
+-keep class io.zephyr.local.engine.LlamaEngine { *; }
+-keepclassmembers class io.zephyr.local.engine.LlamaEngine$TokenCallback { *; }
+-dontwarn org.conscrypt.**

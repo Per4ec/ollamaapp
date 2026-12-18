@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Lumen: one blue crescent moon, identical geometry to the in-app avatar
+         (UserAvatar seed 0 / MoonGlyph), scaled into the 72dp adaptive safe zone.
+         Outer r=24.48 at 54,54 minus cut circle r=21.6 at 63,46.44.
+         No second circle, no ring, no dot, no disc behind it. -->
+    <group>
+        <clip-path
+            android:pathData="M54,29.52 a24.48,24.48 0 1,0 0,48.96 a24.48,24.48 0 1,0 0,-48.96 Z" />
+        <path
+            android:fillColor="#3B82F6"
+            android:fillType="evenOdd"
+            android:pathData="M54,29.52 a24.48,24.48 0 1,0 0,48.96 a24.48,24.48 0 1,0 0,-48.96 Z M63,24.84 a21.6,21.6 0 1,1 0,43.2 a21.6,21.6 0 1,1 0,-43.2 Z" />
+    </group>
+</vector>

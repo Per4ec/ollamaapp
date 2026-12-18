@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Monochrome notification icon: the same Lumen crescent as the launcher. -->
+    <group>
+        <clip-path
+            android:pathData="M54,29.52 a24.48,24.48 0 1,0 0,48.96 a24.48,24.48 0 1,0 0,-48.96 Z" />
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:fillType="evenOdd"
+            android:pathData="M54,29.52 a24.48,24.48 0 1,0 0,48.96 a24.48,24.48 0 1,0 0,-48.96 Z M63,24.84 a21.6,21.6 0 1,1 0,43.2 a21.6,21.6 0 1,1 0,-43.2 Z" />
+    </group>
+</vector>

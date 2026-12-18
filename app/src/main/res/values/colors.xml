@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Edge-to-edge launcher icon: the blue crescent is drawn as one path
+         with no disc behind it, so the tile stays transparent instead of
+         showing a black circle around the moon. -->
+    <color name="ic_launcher_background">#00000000</color>
+    <color name="app_background">#0A0A0A</color>
+</resources>
